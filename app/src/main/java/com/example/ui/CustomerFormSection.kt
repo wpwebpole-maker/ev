@@ -1,8 +1,18 @@
 package com.example.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -15,11 +25,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ElectricScooter
 import androidx.compose.material.icons.filled.HelpOutline
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -27,6 +43,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -35,14 +52,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.AppSettings
+import com.example.data.ApplicationDocument
 import com.example.data.DocumentType
 import com.example.ui.theme.RaagBorder
 import com.example.ui.theme.RaagCrimson
@@ -51,21 +76,56 @@ import com.example.ui.theme.RaagGold
 import com.example.ui.theme.RaagGoldSoft
 import com.example.ui.theme.RaagMuted
 import com.example.ui.theme.RaagWhite
+import com.example.ui.theme.StatusDangerInk
+import com.example.ui.theme.StatusSuccessBg
+import com.example.ui.theme.StatusSuccessInk
+import com.example.util.ImageCompressionUtil
+import com.example.util.QrCodeGenerator
 import com.example.viewmodel.CustomerFormState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun CustomerFormSection(
     formState: CustomerFormState,
+    settings: AppSettings,
+    customQrDoc: ApplicationDocument?,
     busy: Boolean,
     focusPhotosOnly: Boolean,
     onUpdateForm: ((CustomerFormState) -> CustomerFormState) -> Unit,
     onPickPhotoGallery: (DocumentType) -> Unit,
     onCapturePhotoCamera: (DocumentType) -> Unit,
     onRemovePhoto: (DocumentType) -> Unit,
+    onPickFormPaymentGallery: () -> Unit,
+    onCaptureFormPaymentCamera: () -> Unit,
+    onClearFormPaymentScreenshot: () -> Unit,
     onSubmitApplication: (Boolean) -> Unit,
     onResetForm: () -> Unit
 ) {
+    val context = LocalContext.current
     var showPdfHelp by remember { mutableStateOf(false) }
+    var upiCopyMsg by remember { mutableStateOf("") }
+
+    val formUpiUri = remember(settings.upiId, settings.upiRecipientName, settings.defaultAmount) {
+        QrCodeGenerator.buildUpiUri(
+            upiId = settings.upiId,
+            recipientName = settings.upiRecipientName,
+            amount = settings.defaultAmount,
+            transactionNote = "RAAG EV Insurance"
+        )
+    }
+    val customQrBmp: Bitmap? by produceState<Bitmap?>(initialValue = null, key1 = customQrDoc?.payloadBase64) {
+        value = customQrDoc?.payloadBase64?.takeIf { it.isNotBlank() }?.let { raw ->
+            withContext(Dispatchers.Default) {
+                ImageCompressionUtil.decodeBase64ToBitmap(raw)
+            }
+        }
+    }
+    val autoQrBmp: Bitmap? by produceState<Bitmap?>(initialValue = null, key1 = formUpiUri, key2 = customQrDoc?.id) {
+        value = if (customQrDoc?.payloadBase64?.isNotBlank() == true) null else withContext(Dispatchers.Default) {
+            QrCodeGenerator.generateQrBitmap(formUpiUri, 280)
+        }
+    }
 
     Column(
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -327,6 +387,183 @@ fun CustomerFormSection(
                                     onRemoveClick = { onRemovePhoto(docType) }
                                 )
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Panel 3B: UPI Payment QR & Screenshot Upload right inside Form
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = RaagWhite),
+            border = BorderStroke(1.5.dp, RaagGold),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.ReceiptLong, contentDescription = null, tint = RaagCrimson)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "पेमेंट स्क्रीनशॉट अपलोड करें (UPI Payment Proof)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RaagDarkRed,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "₹${settings.defaultAmount.toLong()} UPI (${settings.upiId}) पर भुगतान करें और स्क्रीनशॉट यहीं जोड़ें। आवेदन सेव करते ही पेमेंट रसीद भी अपने आप जमा हो जाएगी।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RaagMuted
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = RaagWhite,
+                        border = BorderStroke(1.5.dp, RaagGold),
+                        modifier = Modifier.size(112.dp)
+                    ) {
+                        val activeQr = customQrBmp ?: autoQrBmp
+                        if (activeQr != null) {
+                            Image(
+                                bitmap = activeQr.asImageBitmap(),
+                                contentDescription = "UPI QR Code",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier.padding(6.dp)
+                            )
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Text("QR...", style = MaterialTheme.typography.labelSmall, color = RaagMuted)
+                            }
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(settings.upiId, style = MaterialTheme.typography.labelLarge, color = RaagDarkRed, fontWeight = FontWeight.Bold)
+                        Text("Amount: ₹${settings.defaultAmount.toLong()}", style = MaterialTheme.typography.labelMedium, color = RaagCrimson, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("UPI ID", settings.upiId))
+                                    upiCopyMsg = "UPI कॉपी हो गया!"
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.ContentCopy, contentDescription = null, tint = RaagCrimson, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Copy", color = RaagCrimson, style = MaterialTheme.typography.labelSmall)
+                            }
+                            Button(
+                                onClick = {
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(formUpiUri)))
+                                    } catch (_: Exception) {
+                                        upiCopyMsg = "UPI ऐप नहीं मिला — QR स्कैन करें।"
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = RaagGold, contentColor = RaagDarkRed),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Pay", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        if (upiCopyMsg.isNotBlank()) {
+                            Text(upiCopyMsg, style = MaterialTheme.typography.labelSmall, color = StatusSuccessInk)
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = formState.paymentUtr,
+                    onValueChange = { v -> onUpdateForm { it.copy(paymentUtr = v.take(60)) } },
+                    label = { Text("UTR / Transaction Ref No. (वैकल्पिक)") },
+                    placeholder = { Text("12-digit UPI UTR number") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("form_payment_utr")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onPickFormPaymentGallery,
+                        border = BorderStroke(1.dp, RaagCrimson),
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("form_payment_gallery_btn")
+                    ) {
+                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = RaagCrimson, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("गैलरी से चुनें", color = RaagCrimson, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = onCaptureFormPaymentCamera,
+                        border = BorderStroke(1.dp, RaagDarkRed),
+                        shape = RoundedCornerShape(9.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("form_payment_camera_btn")
+                    ) {
+                        Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = RaagDarkRed, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("कैमरा", color = RaagDarkRed, maxLines = 1)
+                    }
+                }
+
+                val attachedPayShot = formState.paymentScreenshot
+                if (attachedPayShot?.previewBitmap != null) {
+                    Surface(
+                        color = StatusSuccessBg,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "✓ पेमेंट स्क्रीनशॉट जुड़ा हुआ है (${attachedPayShot.fileName})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = StatusSuccessInk,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = onClearFormPaymentScreenshot) {
+                                    Icon(Icons.Filled.Delete, contentDescription = "Remove payment screenshot", tint = StatusDangerInk)
+                                }
+                            }
+                            Image(
+                                bitmap = attachedPayShot.previewBitmap.asImageBitmap(),
+                                contentDescription = "Form Payment Screenshot Preview",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(150.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(RaagWhite)
+                            )
                         }
                     }
                 }

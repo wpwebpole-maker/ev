@@ -1,5 +1,8 @@
 package com.example.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -26,6 +29,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -72,6 +76,7 @@ import com.example.ui.theme.RaagMuted
 import com.example.ui.theme.RaagWhite
 import com.example.ui.theme.StatusDangerBg
 import com.example.ui.theme.StatusDangerInk
+import kotlinx.coroutines.delay
 
 @Composable
 fun AuthScreen(
@@ -82,20 +87,17 @@ fun AuthScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var isLoading by remember { mutableStateOf(false) }
-    var isCheckingAutoSignIn by remember { mutableStateOf(true) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var diagnosticSha1 by remember { mutableStateOf<String?>(null) }
+    var shaCopied by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
+        delay(200)
         attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
-            onAuthSuccess = {
-                isCheckingAutoSignIn = false
-                onAuthSuccess()
-            },
-            onUnauthenticated = {
-                isCheckingAutoSignIn = false
-            },
+            onAuthSuccess = { onAuthSuccess() },
+            onUnauthenticated = { /* Keep button ready immediately */ },
             scope = scope
         )
     }
@@ -121,7 +123,6 @@ fun AuthScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            // Exact RAAG AUTOMOBILES Circular Emblem with Gold Halo
             Surface(
                 shape = CircleShape,
                 color = RaagWhite,
@@ -179,7 +180,6 @@ fun AuthScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
-            // Login Card
             Card(
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(containerColor = RaagWhite),
@@ -215,18 +215,54 @@ fun AuthScreen(
                                 .fillMaxWidth()
                                 .padding(bottom = 12.dp)
                         ) {
-                            Text(
-                                text = errorMessage.orEmpty(),
-                                color = StatusDangerInk,
-                                style = MaterialTheme.typography.bodySmall,
-                                modifier = Modifier.padding(12.dp)
-                            )
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = errorMessage.orEmpty(),
+                                    color = StatusDangerInk,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                                val sha1 = diagnosticSha1
+                                if (!sha1.isNullOrBlank()) {
+                                    Text(
+                                        text = "App SHA-1:\n$sha1",
+                                        color = RaagDarkRed,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("App SHA-1", sha1))
+                                            shaCopied = true
+                                        },
+                                        border = BorderStroke(1.dp, StatusDangerInk),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.ContentCopy,
+                                            contentDescription = "Copy SHA-1",
+                                            tint = StatusDangerInk,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (shaCopied) "SHA-1 Copied!" else "Copy App SHA-1",
+                                            color = StatusDangerInk
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
                     Button(
                         onClick = {
                             errorMessage = null
+                            diagnosticSha1 = null
+                            shaCopied = false
                             isLoading = true
                             onGoogleSignInClicked(
                                 context = context,
@@ -235,9 +271,10 @@ fun AuthScreen(
                                     isLoading = false
                                     onAuthSuccess()
                                 },
-                                onAuthError = { msg ->
+                                onAuthError = { msg, sha1 ->
                                     isLoading = false
                                     errorMessage = msg
+                                    diagnosticSha1 = sha1
                                 },
                                 scope = scope,
                                 onAuthCancelled = {
@@ -245,7 +282,7 @@ fun AuthScreen(
                                 }
                             )
                         },
-                        enabled = !isLoading && !isCheckingAutoSignIn,
+                        enabled = !isLoading,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = RaagCrimson,
@@ -256,7 +293,7 @@ fun AuthScreen(
                             .height(54.dp)
                             .testTag("google_sign_in_button")
                     ) {
-                        if (isLoading || isCheckingAutoSignIn) {
+                        if (isLoading) {
                             CircularProgressIndicator(
                                 color = RaagGold,
                                 strokeWidth = 2.5.dp,
@@ -264,7 +301,7 @@ fun AuthScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = if (isCheckingAutoSignIn) "Checking session..." else "Signing in...",
+                                text = "Signing in...",
                                 style = MaterialTheme.typography.labelLarge
                             )
                         } else {
@@ -284,7 +321,6 @@ fun AuthScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // Highlights matching core platform value
                     Column(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier

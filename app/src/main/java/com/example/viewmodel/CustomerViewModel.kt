@@ -11,8 +11,10 @@ import com.example.data.AppNotification
 import com.example.data.AppSettings
 import com.example.data.ApplicationDocument
 import com.example.data.BrandConstants
+import com.example.data.ClaimIncidentType
 import com.example.data.DocumentType
 import com.example.data.InsuranceApplication
+import com.example.data.InsuranceClaim
 import com.example.data.PaymentRecord
 import com.example.data.PolicyRecord
 import com.example.data.RaagRepository
@@ -22,6 +24,9 @@ import com.example.data.unwrapFirestoreError
 import com.example.util.EncodedUploadFile
 import com.example.util.ImageCompressionUtil
 import com.example.util.PdfGenerator
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -50,7 +55,24 @@ data class CustomerFormState(
     val batteryNumber: String = "",
     val vehicleNotes: String = "",
     val uploadedDocuments: Map<DocumentType, EncodedUploadFile> = emptyMap(),
-    val existingDocumentIds: Map<String, String> = emptyMap()
+    val existingDocumentIds: Map<String, String> = emptyMap(),
+    val paymentUtr: String = "",
+    val paymentScreenshot: EncodedUploadFile? = null
+)
+
+data class ClaimFormState(
+    val selectedApplicationId: String = "",
+    val selectedApplicationCode: String = "",
+    val customerName: String = "",
+    val customerMobile: String = "",
+    val policyNumber: String = "",
+    val vehicleRegistration: String = "",
+    val incidentType: ClaimIncidentType = ClaimIncidentType.ACCIDENT,
+    val incidentDate: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+    val incidentLocation: String = "",
+    val damageDescription: String = "",
+    val estimatedLossText: String = "",
+    val uploadedPhotos: List<EncodedUploadFile> = emptyList()
 )
 
 data class CustomerActionState(
@@ -150,9 +172,21 @@ class CustomerViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val claims: StateFlow<UiState<List<InsuranceClaim>>> = repository.observeCustomerClaims(currentUserId)
+        .map<List<InsuranceClaim>, UiState<List<InsuranceClaim>>> { UiState.Success(it) }
+        .catch { error ->
+            val root = unwrapFirestoreError(error)
+            Log.w(TAG, "Error observing claims", root)
+            emit(UiState.Error(root.message ?: "Failed to load claims"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
     val unreadNotificationCount: StateFlow<Int> = notifications
         .map { list -> list.count { !it.read } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), 0)
+
+    private val _customQrDoc = MutableStateFlow<ApplicationDocument?>(null)
+    val customQrDoc: StateFlow<ApplicationDocument?> = _customQrDoc.asStateFlow()
 
     private val _formState = MutableStateFlow(
         CustomerFormState(
@@ -161,6 +195,11 @@ class CustomerViewModel(
         )
     )
     val formState: StateFlow<CustomerFormState> = _formState.asStateFlow()
+
+    private val _claimFormState = MutableStateFlow(
+        ClaimFormState(customerName = currentUserDisplayName)
+    )
+    val claimFormState: StateFlow<ClaimFormState> = _claimFormState.asStateFlow()
 
     private val _actionState = MutableStateFlow(CustomerActionState())
     val actionState: StateFlow<CustomerActionState> = _actionState.asStateFlow()
@@ -173,6 +212,25 @@ class CustomerViewModel(
 
     init {
         ensureProfileInitialized()
+        observeCustomQrDocument()
+    }
+
+    private fun observeCustomQrDocument() {
+        viewModelScope.launch {
+            var lastLoadedId = ""
+            appSettings.collect { settings ->
+                val docId = settings.customQrDocId.trim()
+                if (docId.isBlank()) {
+                    lastLoadedId = ""
+                    _customQrDoc.value = null
+                } else if (docId != lastLoadedId) {
+                    lastLoadedId = docId
+                    repository.getDocumentById(docId).onSuccess { doc ->
+                        _customQrDoc.value = doc
+                    }
+                }
+            }
+        }
     }
 
     private fun ensureProfileInitialized() {
@@ -191,6 +249,12 @@ class CustomerViewModel(
                             address = profile.address,
                             city = profile.city,
                             pinCode = profile.pinCode
+                        )
+                    }
+                    if (profile != null && _claimFormState.value.customerMobile.isBlank()) {
+                        _claimFormState.value = _claimFormState.value.copy(
+                            customerName = profile.name.ifBlank { currentUserDisplayName },
+                            customerMobile = profile.mobile
                         )
                     }
                 }
@@ -281,6 +345,147 @@ class CustomerViewModel(
         _paymentScreenshot.value = null
     }
 
+    fun attachFormPaymentScreenshot(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            _actionState.value = CustomerActionState(busy = true)
+            val result = withContext(Dispatchers.IO) {
+                ImageCompressionUtil.compressImageFromUri(context, uri, "form_payment_screenshot")
+            }
+            result.onSuccess { encoded ->
+                _formState.value = _formState.value.copy(paymentScreenshot = encoded)
+                _actionState.value = CustomerActionState(message = "पेमेंट स्क्रीनशॉट फॉर्म के साथ जुड़ गया है।")
+            }.onFailure { err ->
+                _actionState.value = CustomerActionState(error = err.message ?: "Unable to read payment screenshot")
+            }
+        }
+    }
+
+    fun clearFormPaymentScreenshot() {
+        _formState.value = _formState.value.copy(paymentScreenshot = null)
+    }
+
+    fun updateClaimForm(transform: (ClaimFormState) -> ClaimFormState) {
+        _claimFormState.value = transform(_claimFormState.value)
+    }
+
+    fun selectApplicationForClaim(app: InsuranceApplication) {
+        _claimFormState.value = _claimFormState.value.copy(
+            selectedApplicationId = app.id,
+            selectedApplicationCode = app.applicationCode,
+            customerName = app.fullName.ifBlank { _claimFormState.value.customerName },
+            customerMobile = app.mobile.ifBlank { _claimFormState.value.customerMobile },
+            policyNumber = app.policyNumber.ifBlank { _claimFormState.value.policyNumber },
+            vehicleRegistration = app.registrationNumber.ifBlank { _claimFormState.value.vehicleRegistration }
+        )
+    }
+
+    fun resetClaimForm() {
+        val profile = (userProfile.value as? UiState.Success)?.data
+        _claimFormState.value = ClaimFormState(
+            customerName = profile?.name?.ifBlank { currentUserDisplayName } ?: currentUserDisplayName,
+            customerMobile = profile?.mobile ?: ""
+        )
+    }
+
+    fun attachClaimPhoto(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            if (_claimFormState.value.uploadedPhotos.size >= 3) {
+                _actionState.value = CustomerActionState(error = "अधिकतम 3 दुर्घटना/नुकसान फोटो अपलोड की जा सकती हैं।")
+                return@launch
+            }
+            _actionState.value = CustomerActionState(busy = true)
+            val idx = _claimFormState.value.uploadedPhotos.size + 1
+            val result = withContext(Dispatchers.IO) {
+                ImageCompressionUtil.compressImageFromUri(context, uri, "claim_damage_$idx")
+            }
+            result.onSuccess { encoded ->
+                _claimFormState.value = _claimFormState.value.copy(
+                    uploadedPhotos = _claimFormState.value.uploadedPhotos + encoded
+                )
+                _actionState.value = CustomerActionState(message = "क्लेम फोटो #$idx जुड़ गई है।")
+            }.onFailure { err ->
+                _actionState.value = CustomerActionState(error = err.message ?: "Failed to process claim photo")
+            }
+        }
+    }
+
+    fun removeClaimPhoto(index: Int) {
+        val list = _claimFormState.value.uploadedPhotos.toMutableList()
+        if (index in list.indices) {
+            list.removeAt(index)
+            _claimFormState.value = _claimFormState.value.copy(uploadedPhotos = list)
+        }
+    }
+
+    fun submitClaim(onSuccess: () -> Unit = {}) {
+        viewModelScope.launch {
+            val form = _claimFormState.value
+            if (form.customerName.isBlank() || form.customerMobile.trim().length < 7) {
+                _actionState.value = CustomerActionState(error = "कृपया ग्राहक का नाम और सही मोबाइल नंबर भरें।")
+                return@launch
+            }
+            if (form.incidentDate.trim().length < 4 || form.incidentLocation.trim().length < 2) {
+                _actionState.value = CustomerActionState(error = "कृपया घटना की तारीख और स्थान (Location) भरें।")
+                return@launch
+            }
+            if (form.damageDescription.trim().length < 4) {
+                _actionState.value = CustomerActionState(error = "कृपया दुर्घटना / नुकसान का पूरा विवरण लिखें।")
+                return@launch
+            }
+            if (form.uploadedPhotos.isEmpty()) {
+                _actionState.value = CustomerActionState(error = "कृपया कम से कम 1 दुर्घटना/नुकसान की फोटो अपलोड करें।")
+                return@launch
+            }
+
+            _actionState.value = CustomerActionState(busy = true)
+            val uploadedDocIds = mutableListOf<String>()
+            val refAppId = form.selectedApplicationId.ifBlank { "claim_${System.currentTimeMillis()}" }
+
+            for ((idx, photo) in form.uploadedPhotos.withIndex()) {
+                val upRes = repository.uploadDocument(
+                    targetCustomerUid = currentUserId,
+                    applicationId = refAppId,
+                    docType = DocumentType.CLAIM_PHOTO,
+                    fileName = photo.fileName,
+                    mimeType = photo.mimeType,
+                    sizeBytes = photo.sizeBytes,
+                    base64Payload = photo.base64Payload
+                )
+                if (upRes.isFailure) {
+                    _actionState.value = CustomerActionState(
+                        error = "Claim photo #${idx + 1} upload failed: ${upRes.exceptionOrNull()?.message}"
+                    )
+                    return@launch
+                }
+                uploadedDocIds.add(upRes.getOrThrow())
+            }
+
+            val estimatedLoss = form.estimatedLossText.trim().toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+            repository.submitClaim(
+                customerName = form.customerName,
+                customerMobile = form.customerMobile,
+                applicationId = form.selectedApplicationId,
+                applicationCode = form.selectedApplicationCode,
+                policyNumber = form.policyNumber,
+                vehicleRegistration = form.vehicleRegistration,
+                incidentType = form.incidentType,
+                incidentDate = form.incidentDate,
+                incidentLocation = form.incidentLocation,
+                damageDescription = form.damageDescription,
+                estimatedLoss = estimatedLoss,
+                photoDocIds = uploadedDocIds
+            ).onSuccess { (_, claimCode) ->
+                resetClaimForm()
+                _actionState.value = CustomerActionState(
+                    message = "क्लेम सफलतापूर्वक दर्ज हो गया ($claimCode)! एडमिन जाँच (Approval) के बाद स्थिति अपडेट होगी।"
+                )
+                onSuccess()
+            }.onFailure { err ->
+                _actionState.value = CustomerActionState(error = err.message ?: "Claim submission failed")
+            }
+        }
+    }
+
     fun saveUserProfile(
         name: String,
         mobile: String,
@@ -367,8 +572,41 @@ class CustomerViewModel(
                 documentIds = docIds,
                 asDraft = asDraft
             ).onSuccess { (appId, appCode) ->
+                val formPayShot = form.paymentScreenshot
+                if (!asDraft && formPayShot != null) {
+                    val payDocRes = repository.uploadDocument(
+                        targetCustomerUid = currentUserId,
+                        applicationId = appId,
+                        docType = DocumentType.PAYMENT_SCREENSHOT,
+                        fileName = formPayShot.fileName,
+                        mimeType = formPayShot.mimeType,
+                        sizeBytes = formPayShot.sizeBytes,
+                        base64Payload = formPayShot.base64Payload
+                    )
+                    if (payDocRes.isSuccess) {
+                        val settings = appSettings.value
+                        val submittedApp = InsuranceApplication(
+                            id = appId,
+                            applicationCode = appCode,
+                            customerUid = currentUserId,
+                            fullName = form.fullName,
+                            mobile = form.mobile
+                        )
+                        repository.submitPaymentProof(
+                            application = submittedApp,
+                            amount = settings.defaultAmount,
+                            upiId = settings.upiId,
+                            utrNumber = form.paymentUtr,
+                            screenshotDocId = payDocRes.getOrThrow()
+                        )
+                    }
+                }
                 _actionState.value = CustomerActionState(
-                    message = if (asDraft) "ड्राफ्ट सेव हो गया ($appCode)" else "आवेदन सफलतापूर्वक सबमिट हो गया ($appCode)!"
+                    message = when {
+                        asDraft -> "ड्राफ्ट सेव हो गया ($appCode)"
+                        formPayShot != null -> "आवेदन और पेमेंट स्क्रीनशॉट दोनों सबमिट हो गए ($appCode)!"
+                        else -> "आवेदन सफलतापूर्वक सबमिट हो गया ($appCode)!"
+                    }
                 )
                 resetForm()
                 onSuccess(appId, appCode)

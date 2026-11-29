@@ -1,7 +1,9 @@
 package com.example.ui
 
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -26,8 +28,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.AlertDialog
@@ -48,8 +53,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,7 +75,9 @@ import com.example.data.AdminRole
 import com.example.data.AppSettings
 import com.example.data.ApplicationDocument
 import com.example.data.ApplicationStatus
+import com.example.data.ClaimStatus
 import com.example.data.InsuranceApplication
+import com.example.data.InsuranceClaim
 import com.example.data.PaymentRecord
 import com.example.data.PaymentStatus
 import com.example.data.UserProfile
@@ -83,6 +93,7 @@ import com.example.ui.theme.StatusDangerInk
 import com.example.ui.theme.StatusSuccessBg
 import com.example.ui.theme.StatusSuccessInk
 import com.example.util.ImageCompressionUtil
+import com.example.util.QrCodeGenerator
 import java.text.SimpleDateFormat
 import java.util.Locale
 
@@ -174,8 +185,12 @@ fun AdminApplicationReviewDialog(
                     ) {
                         application.documentIds.forEach { (typeKey, docId) ->
                             val doc = docCache[docId]
-                            val bmp = remember(doc?.payloadBase64) {
-                                doc?.payloadBase64?.let { ImageCompressionUtil.decodeBase64ToBitmap(it) }
+                            val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = doc?.payloadBase64) {
+                                value = doc?.payloadBase64?.let { raw ->
+                                    withContext(Dispatchers.Default) {
+                                        ImageCompressionUtil.decodeBase64ToBitmap(raw)
+                                    }
+                                }
                             }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -185,9 +200,10 @@ fun AdminApplicationReviewDialog(
                                     .border(1.dp, RaagBorder, RoundedCornerShape(10.dp))
                                     .padding(6.dp)
                             ) {
-                                if (bmp != null) {
+                                val decodedBmp = bmp
+                                if (decodedBmp != null) {
                                     Image(
-                                        bitmap = bmp.asImageBitmap(),
+                                        bitmap = decodedBmp.asImageBitmap(),
                                         contentDescription = typeKey,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -303,8 +319,12 @@ fun AdminPaymentReviewDialog(
         if (payment.screenshotDocId.isNotBlank()) onLoadDoc(payment.screenshotDocId)
     }
     val doc = docCache[payment.screenshotDocId]
-    val bmp = remember(doc?.payloadBase64) {
-        doc?.payloadBase64?.let { ImageCompressionUtil.decodeBase64ToBitmap(it) }
+    val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = doc?.payloadBase64) {
+        value = doc?.payloadBase64?.let { raw ->
+            withContext(Dispatchers.Default) {
+                ImageCompressionUtil.decodeBase64ToBitmap(raw)
+            }
+        }
     }
 
     AlertDialog(
@@ -325,9 +345,10 @@ fun AdminPaymentReviewDialog(
                 Text("UTR / Ref: ${payment.utrNumber.ifBlank { "Not provided" }}", style = MaterialTheme.typography.bodySmall, color = RaagMuted)
                 PaymentStatusBadge(payment.parsedStatus)
 
-                if (bmp != null) {
+                val decodedPayBmp = bmp
+                if (decodedPayBmp != null) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = decodedPayBmp.asImageBitmap(),
                         contentDescription = "Payment Screenshot",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -384,6 +405,177 @@ fun AdminPaymentReviewDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) { Text("Close", color = RaagDarkRed) }
+        }
+    )
+}
+
+@Composable
+fun AdminClaimReviewDialog(
+    claim: InsuranceClaim,
+    docCache: Map<String, ApplicationDocument>,
+    busy: Boolean,
+    onLoadDoc: (String) -> Unit,
+    onUpdateClaim: (ClaimStatus, Double, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var selectedStatus by remember(claim.id) { mutableStateOf(claim.parsedStatus) }
+    var approvedAmountText by remember(claim.id) {
+        mutableStateOf(if (claim.approvedAmount > 0.0) claim.approvedAmount.toLong().toString() else "")
+    }
+    var remarks by remember(claim.id) { mutableStateOf(claim.adminRemarks) }
+
+    LaunchedEffect(claim.id) {
+        claim.photoDocIds.forEach { docId -> onLoadDoc(docId) }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = RaagWhite,
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("EV Claim · ${claim.claimCode}", style = MaterialTheme.typography.titleMedium, color = RaagDarkRed)
+                    Text("${claim.customerName} (${claim.customerMobile})", style = MaterialTheme.typography.bodySmall, color = RaagMuted)
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Filled.Close, contentDescription = "Close", tint = RaagMuted)
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Surface(
+                    color = Color(0xFFFAF6F5),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, RaagBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Incident: ${claim.parsedIncidentType.labelEn} (${claim.incidentDate})", style = MaterialTheme.typography.labelMedium, color = RaagDarkRed)
+                        Text("Location: ${claim.incidentLocation}", style = MaterialTheme.typography.bodySmall, color = RaagInk)
+                        Text("Vehicle: ${claim.vehicleRegistration.ifBlank { "—" }} | Policy: ${claim.policyNumber.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall, color = RaagInk)
+                        Text("Estimated Loss: ₹${claim.estimatedLoss.toLong()}", style = MaterialTheme.typography.labelMedium, color = RaagCrimson)
+                        Text("Details: ${claim.damageDescription}", style = MaterialTheme.typography.bodySmall, color = RaagInk)
+                    }
+                }
+
+                if (claim.photoDocIds.isNotEmpty()) {
+                    Text("Damage Photos (${claim.photoDocIds.size})", style = MaterialTheme.typography.labelLarge, color = RaagDarkRed)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        claim.photoDocIds.forEachIndexed { idx, docId ->
+                            val doc = docCache[docId]
+                            val bmp by produceState<Bitmap?>(initialValue = null, key1 = doc?.payloadBase64) {
+                                value = doc?.payloadBase64?.let { raw ->
+                                    withContext(Dispatchers.Default) {
+                                        ImageCompressionUtil.decodeBase64ToBitmap(raw)
+                                    }
+                                }
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .width(126.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, RaagBorder, RoundedCornerShape(10.dp))
+                                    .padding(6.dp)
+                            ) {
+                                val decodedBmp = bmp
+                                if (decodedBmp != null) {
+                                    Image(
+                                        bitmap = decodedBmp.asImageBitmap(),
+                                        contentDescription = "Claim photo ${idx + 1}",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(108.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                } else {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier
+                                            .size(108.dp)
+                                            .background(RaagGoldSoft, RoundedCornerShape(8.dp))
+                                    ) {
+                                        Text("Loading...", style = MaterialTheme.typography.labelSmall, color = RaagMuted)
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text("Photo #${idx + 1}", style = MaterialTheme.typography.labelSmall, color = RaagInk)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = RaagBorder)
+
+                Text("Update Claim Status", style = MaterialTheme.typography.labelLarge, color = RaagDarkRed)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ClaimStatus.entries.forEach { st ->
+                        val active = selectedStatus == st
+                        Surface(
+                            onClick = { selectedStatus = st },
+                            shape = RoundedCornerShape(20.dp),
+                            color = if (active) RaagCrimson else RaagWhite,
+                            border = BorderStroke(1.dp, if (active) RaagCrimson else RaagBorder)
+                        ) {
+                            Text(
+                                text = st.labelEn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (active) RaagWhite else RaagInk,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = approvedAmountText,
+                    onValueChange = { approvedAmountText = it.filter { ch -> ch.isDigit() }.take(7) },
+                    label = { Text("Approved / Settled Amount (₹)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = remarks,
+                    onValueChange = { remarks = it },
+                    label = { Text("Admin Remarks (visible to customer)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Button(
+                    onClick = {
+                        val amt = approvedAmountText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
+                        onUpdateClaim(selectedStatus, amt, remarks)
+                    },
+                    enabled = !busy,
+                    colors = ButtonDefaults.buttonColors(containerColor = RaagCrimson),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_save_claim_button")
+                ) {
+                    Text("Save Claim Decision & Notify Customer")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Done", color = RaagDarkRed) }
         }
     )
 }
@@ -454,10 +646,13 @@ fun AdminCustomersTab(
 @Composable
 fun AdminSettingsAndStaffTab(
     settings: AppSettings,
+    customQrDoc: ApplicationDocument?,
     adminRole: AdminRole,
     staff: List<AdminRecord>,
     logs: List<AdminAuditLog>,
     busy: Boolean,
+    onUploadCustomQr: (Uri) -> Unit,
+    onClearCustomQr: () -> Unit,
     onSaveSettings: (AppSettings) -> Unit,
     onAssignAdmin: (String, String, String, AdminRole) -> Unit,
     onRemoveAdmin: (String) -> Unit
@@ -476,7 +671,135 @@ fun AdminSettingsAndStaffTab(
     var newRole by remember { mutableStateOf(AdminRole.APPLICATION_MANAGER) }
     val sdf = remember { SimpleDateFormat("dd MMM, hh:mm a", Locale.US) }
 
+    val qrPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onUploadCustomQr(uri)
+        }
+    }
+
+    val previewUpiUri = remember(settings.upiId, settings.upiRecipientName, settings.defaultAmount) {
+        QrCodeGenerator.buildUpiUri(
+            upiId = settings.upiId,
+            recipientName = settings.upiRecipientName,
+            amount = settings.defaultAmount,
+            transactionNote = "RAAG EV Insurance"
+        )
+    }
+    val customQrBmp by produceState<Bitmap?>(initialValue = null, key1 = customQrDoc?.payloadBase64) {
+        value = customQrDoc?.payloadBase64?.takeIf { it.isNotBlank() }?.let { raw ->
+            withContext(Dispatchers.Default) {
+                ImageCompressionUtil.decodeBase64ToBitmap(raw)
+            }
+        }
+    }
+    val autoQrBmp by produceState<Bitmap?>(initialValue = null, key1 = previewUpiUri, key2 = customQrDoc?.id) {
+        value = if (customQrDoc?.payloadBase64?.isNotBlank() == true) null else withContext(Dispatchers.Default) {
+            QrCodeGenerator.generateQrBitmap(previewUpiUri, 280)
+        }
+    }
+
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        // Owner / Malik Custom QR Code Manager
+        Card(
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = RaagWhite),
+            border = BorderStroke(1.5.dp, RaagGold),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.QrCode2, contentDescription = null, tint = RaagCrimson)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "UPI QR कोड बदलें (Owner / Malik QR Manager)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RaagDarkRed,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Text(
+                    text = "यहाँ से कोई भी नया PhonePe / Google Pay / Paytm / Bank QR फोटो अपलोड करें — सभी ग्राहकों को ऐप में तुरंत यही QR दिखेगा।",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = RaagMuted
+                )
+
+                Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = RaagWhite,
+                            border = BorderStroke(2.dp, RaagGold),
+                            modifier = Modifier.size(188.dp)
+                        ) {
+                            val activeQr = customQrBmp ?: autoQrBmp
+                            if (activeQr != null) {
+                                Image(
+                                    bitmap = activeQr.asImageBitmap(),
+                                    contentDescription = "Active Customer UPI QR",
+                                    contentScale = ContentScale.Fit,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            } else {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("Loading QR...", style = MaterialTheme.typography.bodySmall, color = RaagMuted)
+                                }
+                            }
+                        }
+                        Surface(
+                            color = if (settings.customQrDocId.isNotBlank()) StatusSuccessBg else RaagGoldSoft,
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Text(
+                                text = if (settings.customQrDocId.isNotBlank()) "✓ Active: Owner Custom QR Photo" else "Active: Auto UPI QR (${settings.upiId})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (settings.customQrDocId.isNotBlank()) StatusSuccessInk else RaagDarkRed,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            qrPickerLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        enabled = !busy && adminRole == AdminRole.SUPER_ADMIN,
+                        colors = ButtonDefaults.buttonColors(containerColor = RaagCrimson, contentColor = RaagWhite),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("admin_upload_custom_qr_btn")
+                    ) {
+                        Icon(Icons.Filled.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (adminRole == AdminRole.SUPER_ADMIN) "नया QR बदलें" else "Owner Only")
+                    }
+
+                    if (settings.customQrDocId.isNotBlank() && adminRole == AdminRole.SUPER_ADMIN) {
+                        OutlinedButton(
+                            onClick = onClearCustomQr,
+                            enabled = !busy,
+                            border = BorderStroke(1.dp, RaagDarkRed),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("admin_reset_qr_btn")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, tint = RaagDarkRed, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Auto QR", color = RaagDarkRed)
+                        }
+                    }
+                }
+            }
+        }
+
         // Global UPI & Branding Settings
         Card(
             shape = RoundedCornerShape(14.dp),

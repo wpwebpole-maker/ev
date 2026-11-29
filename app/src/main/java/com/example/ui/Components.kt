@@ -61,8 +61,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -79,7 +82,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.AppSettings
+import com.example.data.ApplicationDocument
 import com.example.data.ApplicationStatus
+import com.example.data.ClaimStatus
 import com.example.data.DocumentType
 import com.example.data.InsuranceApplication
 import com.example.data.PaymentRecord
@@ -102,6 +107,7 @@ import com.example.ui.theme.StatusSuccessInk
 import com.example.ui.theme.StatusWarningBg
 import com.example.ui.theme.StatusWarningInk
 import com.example.util.EncodedUploadFile
+import com.example.util.ImageCompressionUtil
 import com.example.util.QrCodeGenerator
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -241,11 +247,19 @@ fun RaagDocScannerTopBar(
 @Composable
 fun AutoScannerPaymentCard(
     settings: AppSettings,
+    customQrDoc: ApplicationDocument? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var recipientName by remember(settings.upiRecipientName) { mutableStateOf(settings.upiRecipientName) }
-    var statusText by remember { mutableStateOf("₹${settings.defaultAmount.toLong()} का फिक्स UPI QR तैयार है।") }
+    var statusText by remember(settings.defaultAmount, customQrDoc?.id) {
+        mutableStateOf(
+            if (customQrDoc?.payloadBase64?.isNotBlank() == true)
+                "RAAG AUTOMOBILES का वेरिफाइड कस्टम QR तैयार है।"
+            else
+                "₹${settings.defaultAmount.toLong()} का फिक्स UPI QR तैयार है।"
+        )
+    }
     var qrVersion by remember { mutableStateOf(0) }
 
     val upiUri = remember(settings.upiId, recipientName, settings.defaultAmount, qrVersion) {
@@ -257,8 +271,22 @@ fun AutoScannerPaymentCard(
         )
     }
 
-    val qrBitmap: Bitmap? = remember(upiUri) {
-        QrCodeGenerator.generateQrBitmap(upiUri, 440)
+    val customQrBitmap: Bitmap? by produceState<Bitmap?>(initialValue = null, key1 = customQrDoc?.payloadBase64) {
+        value = customQrDoc?.payloadBase64?.takeIf { it.isNotBlank() }?.let { raw ->
+            withContext(Dispatchers.Default) {
+                ImageCompressionUtil.decodeBase64ToBitmap(raw)
+            }
+        }
+    }
+
+    val qrBitmap: Bitmap? by produceState<Bitmap?>(initialValue = null, key1 = upiUri, key2 = customQrDoc?.id) {
+        value = if (customQrDoc?.payloadBase64?.isNotBlank() == true) {
+            null
+        } else {
+            withContext(Dispatchers.Default) {
+                QrCodeGenerator.generateQrBitmap(upiUri, 360)
+            }
+        }
     }
 
     Card(
@@ -269,20 +297,37 @@ fun AutoScannerPaymentCard(
         modifier = modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = Icons.Filled.QrCode2,
-                    contentDescription = null,
-                    tint = RaagCrimson,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Scan Auto Scanner ${settings.defaultAmount.toLong()}",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = RaagDarkRed,
-                    fontWeight = FontWeight.Bold
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = Icons.Filled.QrCode2,
+                        contentDescription = null,
+                        tint = RaagCrimson,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Scan Auto Scanner ${settings.defaultAmount.toLong()}",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = RaagDarkRed,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (customQrBitmap != null) {
+                    Surface(color = RaagGoldSoft, shape = RoundedCornerShape(12.dp)) {
+                        Text(
+                            text = "✓ Official QR",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RaagDarkRed,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(4.dp))
             Text(
@@ -303,11 +348,12 @@ fun AutoScannerPaymentCard(
                     color = RaagWhite,
                     border = BorderStroke(2.dp, RaagGold),
                     shadowElevation = 2.dp,
-                    modifier = Modifier.size(216.dp)
+                    modifier = Modifier.size(224.dp)
                 ) {
-                    if (qrBitmap != null) {
+                    val activeQr = customQrBitmap ?: qrBitmap
+                    if (activeQr != null) {
                         Image(
-                            bitmap = qrBitmap.asImageBitmap(),
+                            bitmap = activeQr.asImageBitmap(),
                             contentDescription = "UPI QR Code for ${settings.upiId}",
                             contentScale = ContentScale.Fit,
                             modifier = Modifier
@@ -798,6 +844,25 @@ fun PaymentStatusBadge(status: PaymentStatus) {
     Surface(color = bg, shape = RoundedCornerShape(20.dp)) {
         Text(
             text = status.labelEn,
+            color = fg,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+fun ClaimStatusBadge(status: ClaimStatus) {
+    val (bg, fg) = when (status) {
+        ClaimStatus.APPROVED, ClaimStatus.SETTLED -> StatusSuccessBg to StatusSuccessInk
+        ClaimStatus.REJECTED -> StatusDangerBg to StatusDangerInk
+        ClaimStatus.UNDER_REVIEW, ClaimStatus.SURVEY_SCHEDULED -> StatusWarningBg to StatusWarningInk
+        ClaimStatus.SUBMITTED -> StatusInfoBg to StatusInfoInk
+    }
+    Surface(color = bg, shape = RoundedCornerShape(20.dp)) {
+        Text(
+            text = "${status.labelEn} · ${status.labelHi}",
             color = fg,
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,

@@ -70,7 +70,9 @@ enum class DocumentType(
     SCOOTY_RIGHT("स्कूटी - दायाँ हिस्सा", "Scooty Right Side", false),
     BATTERY_PHOTO("बैटरी की फोटो", "Battery Photo", false),
     PAYMENT_SCREENSHOT("पेमेंट स्क्रीनशॉट", "Payment Screenshot", false),
-    POLICY_PDF("जारी पॉलिसी PDF", "Issued Policy PDF", false);
+    POLICY_PDF("जारी पॉलिसी PDF", "Issued Policy PDF", false),
+    CLAIM_PHOTO("क्लेम / दुर्घटना फोटो", "Claim Damage Photo", false),
+    CUSTOM_QR("कस्टम UPI QR", "Custom Owner UPI QR", true);
 
     companion object {
         val applicationPhotoTypes: List<DocumentType> = listOf(
@@ -224,16 +226,72 @@ data class AppSettings(
     @DocumentId val id: String = "appConfig",
     val businessName: String = "RAAG AUTOMOBILES – EV INSURANCE",
     val contactPhone: String = "9507402469",
-    val supportEmail: String = "suchita9867@gmail.com",
+    val supportEmail: String = "wpwebpole@gmail.com",
     val upiId: String = "9507402469-3@ibl",
     val upiRecipientName: String = "RAAG AUTOMOBILES",
     val defaultAmount: Double = 4500.0,
     val paymentInstructions: String = "UPI पेमेंट के लिए QR स्कैन करें या UPI ऐप से भुगतान करें और स्क्रीनशॉट अपलोड करें। एडमिन सत्यापन के बाद भुगतान स्वीकृत होगा।",
+    val customQrDocId: String = "",
     val privacyPolicyUrl: String = "https://raagautomobiles.com/privacy-policy",
     val termsUrl: String = "https://raagautomobiles.com/terms",
     val updatedBy: String = "system",
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+enum class ClaimIncidentType(val labelEn: String, val labelHi: String) {
+    ACCIDENT("Accident / Collision", "दुर्घटना / टक्कर"),
+    FIRE("Fire / Short Circuit", "आग / शॉर्ट सर्किट"),
+    THEFT("Theft / Stolen", "चोरी"),
+    BATTERY_DAMAGE("Battery / Motor Damage", "बैटरी / मोटर खराबी"),
+    OTHER("Other Damage", "अन्य नुकसान");
+
+    companion object {
+        fun fromRaw(raw: String?): ClaimIncidentType =
+            entries.firstOrNull { it.name == raw } ?: ACCIDENT
+    }
+}
+
+enum class ClaimStatus(val labelEn: String, val labelHi: String) {
+    SUBMITTED("Submitted", "दावा सबमिट"),
+    UNDER_REVIEW("Under Review", "जाँच जारी"),
+    SURVEY_SCHEDULED("Survey Scheduled", "सर्वे तय"),
+    APPROVED("Approved", "क्लेम स्वीकृत"),
+    SETTLED("Settled / Paid", "भुगतान पूर्ण"),
+    REJECTED("Rejected", "अस्वीकृत");
+
+    companion object {
+        fun fromRaw(raw: String?): ClaimStatus =
+            entries.firstOrNull { it.name == raw } ?: SUBMITTED
+    }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class InsuranceClaim(
+    @DocumentId val id: String = "",
+    val claimCode: String = "",
+    val customerUid: String = "",
+    val customerName: String = "",
+    val customerMobile: String = "",
+    val applicationId: String = "",
+    val applicationCode: String = "",
+    val policyNumber: String = "",
+    val vehicleRegistration: String = "",
+    val incidentType: String = ClaimIncidentType.ACCIDENT.name,
+    val incidentDate: String = "",
+    val incidentLocation: String = "",
+    val damageDescription: String = "",
+    val estimatedLoss: Double = 0.0,
+    val photoDocIds: List<String> = emptyList(),
+    val claimStatus: String = ClaimStatus.SUBMITTED.name,
+    val approvedAmount: Double = 0.0,
+    val adminRemarks: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    val parsedIncidentType: ClaimIncidentType get() = ClaimIncidentType.fromRaw(incidentType)
+    val parsedStatus: ClaimStatus get() = ClaimStatus.fromRaw(claimStatus)
+}
 
 @Keep
 @IgnoreExtraProperties
@@ -248,10 +306,10 @@ data class AdminAuditLog(
 )
 
 object BrandConstants {
-    const val BOOTSTRAPPED_ADMIN_EMAIL = "suchita9867@gmail.com"
+    const val BOOTSTRAPPED_ADMIN_EMAIL = "wpwebpole@gmail.com"
     val BOOTSTRAPPED_ADMIN_EMAILS: Set<String> = setOf(
-        "suchita9867@gmail.com",
         "wpwebpole@gmail.com",
+        "suchita9867@gmail.com",
         "vk725846@gmail.com"
     )
     const val DEFAULT_UPI_ID = "9507402469-3@ibl"

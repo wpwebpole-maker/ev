@@ -109,7 +109,8 @@ service cloud.firestore {
         data.applicationId is string && data.applicationId.size() >= 1 && data.applicationId.size() <= 128 &&
         data.docType in [
           'AADHAAR_FRONT', 'AADHAAR_BACK', 'SCOOTY_FRONT', 'SCOOTY_BACK',
-          'SCOOTY_LEFT', 'SCOOTY_RIGHT', 'BATTERY_PHOTO', 'PAYMENT_SCREENSHOT', 'POLICY_PDF'
+          'SCOOTY_LEFT', 'SCOOTY_RIGHT', 'BATTERY_PHOTO', 'PAYMENT_SCREENSHOT',
+          'POLICY_PDF', 'CLAIM_PHOTO', 'CUSTOM_QR'
         ] &&
         data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160 &&
         data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 80 &&
@@ -166,9 +167,32 @@ service cloud.firestore {
         data.upiRecipientName is string && data.upiRecipientName.size() >= 2 && data.upiRecipientName.size() <= 100 &&
         data.defaultAmount is number && data.defaultAmount > 0 && data.defaultAmount <= 500000 &&
         (!('paymentInstructions' in data) || (data.paymentInstructions is string && data.paymentInstructions.size() <= 600)) &&
+        (!('customQrDocId' in data) || (data.customQrDocId is string && data.customQrDocId.size() <= 128)) &&
         (!('privacyPolicyUrl' in data) || (data.privacyPolicyUrl is string && data.privacyPolicyUrl.size() <= 300)) &&
         (!('termsUrl' in data) || (data.termsUrl is string && data.termsUrl.size() <= 300)) &&
         data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 180 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidClaim(data) {
+      return data.claimCode is string && data.claimCode.size() >= 4 && data.claimCode.size() <= 40 &&
+        data.customerUid is string && data.customerUid.size() >= 1 && data.customerUid.size() <= 128 &&
+        data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 120 &&
+        data.customerMobile is string && data.customerMobile.size() >= 7 && data.customerMobile.size() <= 20 &&
+        (!('applicationId' in data) || (data.applicationId is string && data.applicationId.size() <= 128)) &&
+        (!('applicationCode' in data) || (data.applicationCode is string && data.applicationCode.size() <= 40)) &&
+        (!('policyNumber' in data) || (data.policyNumber is string && data.policyNumber.size() <= 80)) &&
+        (!('vehicleRegistration' in data) || (data.vehicleRegistration is string && data.vehicleRegistration.size() <= 60)) &&
+        data.incidentType in ['ACCIDENT', 'FIRE', 'THEFT', 'BATTERY_DAMAGE', 'OTHER'] &&
+        data.incidentDate is string && data.incidentDate.size() >= 4 && data.incidentDate.size() <= 40 &&
+        data.incidentLocation is string && data.incidentLocation.size() >= 2 && data.incidentLocation.size() <= 200 &&
+        data.damageDescription is string && data.damageDescription.size() >= 4 && data.damageDescription.size() <= 800 &&
+        data.estimatedLoss is number && data.estimatedLoss >= 0 && data.estimatedLoss <= 5000000 &&
+        (!('photoDocIds' in data) || (data.photoDocIds is list && data.photoDocIds.size() <= 6)) &&
+        data.claimStatus in ['SUBMITTED', 'UNDER_REVIEW', 'SURVEY_SCHEDULED', 'APPROVED', 'SETTLED', 'REJECTED'] &&
+        data.approvedAmount is number && data.approvedAmount >= 0 && data.approvedAmount <= 5000000 &&
+        (!('adminRemarks' in data) || (data.adminRemarks is string && data.adminRemarks.size() <= 600)) &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -284,9 +308,13 @@ service cloud.firestore {
       );
     }
 
-    // --- 4. APPLICATION DOCUMENTS (PRIVATE PHOTOS / AADHAAR / RECEIPTS / POLICIES) ---
+    // --- 4. APPLICATION DOCUMENTS (PRIVATE PHOTOS / AADHAAR / RECEIPTS / POLICIES / CLAIMS / OWNER QR) ---
     match /applicationDocs/{docId} {
-      allow get: if isSignedIn() && isValidId(docId) && (existing().customerUid == request.auth.uid || isAdmin());
+      allow get: if isSignedIn() && isValidId(docId) && (
+        existing().customerUid == request.auth.uid ||
+        existing().docType == 'CUSTOM_QR' ||
+        isAdmin()
+      );
       allow list: if isSignedIn() && (resource.data.customerUid == request.auth.uid || isAdmin());
 
       allow create: if isSignedIn() &&
@@ -294,8 +322,9 @@ service cloud.firestore {
         incoming().keys().hasAll(['customerUid', 'applicationId', 'docType', 'fileName', 'mimeType', 'sizeBytes', 'payloadBase64', 'createdAt']) &&
         incoming().keys().hasOnly(['customerUid', 'applicationId', 'docType', 'fileName', 'mimeType', 'sizeBytes', 'payloadBase64', 'createdAt']) &&
         isValidApplicationDoc(incoming()) && (
-          (incoming().customerUid == request.auth.uid && incoming().docType != 'POLICY_PDF') ||
-          isAdmin()
+          (incoming().customerUid == request.auth.uid && !(incoming().docType in ['POLICY_PDF', 'CUSTOM_QR'])) ||
+          (isAdmin() && incoming().docType != 'CUSTOM_QR') ||
+          (isSuperAdmin() && incoming().docType == 'CUSTOM_QR')
         );
 
       allow update: if isSignedIn() &&
@@ -303,15 +332,18 @@ service cloud.firestore {
         isValidApplicationDoc(incoming()) &&
         incoming().customerUid == existing().customerUid &&
         incoming().createdAt == existing().createdAt && (
-          (existing().customerUid == request.auth.uid && incoming().docType != 'POLICY_PDF' &&
+          (existing().customerUid == request.auth.uid && !(incoming().docType in ['POLICY_PDF', 'CUSTOM_QR']) &&
            incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'mimeType', 'sizeBytes', 'payloadBase64'])) ||
-          (isAdmin() &&
+          (isAdmin() && incoming().docType != 'CUSTOM_QR' &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'mimeType', 'sizeBytes', 'payloadBase64'])) ||
+          (isSuperAdmin() && incoming().docType == 'CUSTOM_QR' &&
            incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'mimeType', 'sizeBytes', 'payloadBase64']))
         );
 
       allow delete: if isSignedIn() && isValidId(docId) && (
-        (existing().customerUid == request.auth.uid && existing().docType != 'POLICY_PDF') ||
-        isAdmin()
+        (existing().customerUid == request.auth.uid && !(existing().docType in ['POLICY_PDF', 'CUSTOM_QR'])) ||
+        (isAdmin() && existing().docType != 'CUSTOM_QR') ||
+        (isSuperAdmin() && existing().docType == 'CUSTOM_QR')
       );
     }
 
@@ -403,7 +435,7 @@ service cloud.firestore {
         incoming().keys().hasAll(['businessName', 'contactPhone', 'upiId', 'upiRecipientName', 'defaultAmount', 'updatedBy', 'updatedAt']) &&
         incoming().keys().hasOnly([
           'businessName', 'contactPhone', 'supportEmail', 'upiId', 'upiRecipientName',
-          'defaultAmount', 'paymentInstructions', 'privacyPolicyUrl', 'termsUrl',
+          'defaultAmount', 'paymentInstructions', 'customQrDocId', 'privacyPolicyUrl', 'termsUrl',
           'updatedBy', 'updatedAt'
         ]) &&
         isValidAppSettings(incoming());
@@ -423,6 +455,43 @@ service cloud.firestore {
         isValidAdminLog(incoming());
 
       allow update, delete: if false;
+    }
+
+    // --- 10. EV ACCIDENT / DAMAGE CLAIMS ---
+    match /claims/{claimId} {
+      allow get: if isSignedIn() && isValidId(claimId) && (existing().customerUid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.customerUid == request.auth.uid || isAdmin());
+
+      allow create: if isSignedIn() &&
+        isValidId(claimId) &&
+        incoming().customerUid == request.auth.uid &&
+        incoming().claimStatus == 'SUBMITTED' &&
+        incoming().approvedAmount == 0 &&
+        incoming().keys().hasAll([
+          'claimCode', 'customerUid', 'customerName', 'customerMobile',
+          'incidentType', 'incidentDate', 'incidentLocation', 'damageDescription',
+          'estimatedLoss', 'claimStatus', 'approvedAmount', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'claimCode', 'customerUid', 'customerName', 'customerMobile',
+          'applicationId', 'applicationCode', 'policyNumber', 'vehicleRegistration',
+          'incidentType', 'incidentDate', 'incidentLocation', 'damageDescription',
+          'estimatedLoss', 'photoDocIds', 'claimStatus', 'approvedAmount',
+          'adminRemarks', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidClaim(incoming());
+
+      allow update: if isAdmin() &&
+        isValidId(claimId) &&
+        isValidClaim(incoming()) &&
+        incoming().customerUid == existing().customerUid &&
+        incoming().claimCode == existing().claimCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'claimStatus', 'approvedAmount', 'adminRemarks', 'updatedAt'
+        ]);
+
+      allow delete: if isSuperAdmin() && isValidId(claimId);
     }
   }
 }

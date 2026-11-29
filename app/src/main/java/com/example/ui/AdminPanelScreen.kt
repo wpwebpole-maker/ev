@@ -65,7 +65,9 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.ApplicationStatus
+import com.example.data.ClaimStatus
 import com.example.data.InsuranceApplication
+import com.example.data.InsuranceClaim
 import com.example.data.PaymentRecord
 import com.example.data.PaymentStatus
 import com.example.data.UiState
@@ -83,9 +85,10 @@ import com.example.viewmodel.AdminViewModel
 private enum class AdminTab(val label: String) {
     OVERVIEW("Overview"),
     APPLICATIONS("Applications"),
+    CLAIMS("Claims"),
     PAYMENTS("Payments"),
     CUSTOMERS("Customers"),
-    SETTINGS("Settings & Logs")
+    SETTINGS("Settings & QR")
 }
 
 @Composable
@@ -100,11 +103,13 @@ fun AdminPanelScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     val appsState by viewModel.applications.collectAsStateWithLifecycle()
+    val claimsState by viewModel.claims.collectAsStateWithLifecycle()
     val paymentsState by viewModel.payments.collectAsStateWithLifecycle()
     val customersState by viewModel.customers.collectAsStateWithLifecycle()
     val staff by viewModel.adminStaff.collectAsStateWithLifecycle()
     val logs by viewModel.auditLogs.collectAsStateWithLifecycle()
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val customQrDoc by viewModel.customQrDoc.collectAsStateWithLifecycle()
     val actionState by viewModel.actionState.collectAsStateWithLifecycle()
     val docCache by viewModel.docCache.collectAsStateWithLifecycle()
 
@@ -112,6 +117,7 @@ fun AdminPanelScreen(
     var searchQuery by remember { mutableStateOf("") }
     var statusFilter by remember { mutableStateOf<ApplicationStatus?>(null) }
     var selectedApp by remember { mutableStateOf<InsuranceApplication?>(null) }
+    var selectedClaim by remember { mutableStateOf<InsuranceClaim?>(null) }
     var selectedPayment by remember { mutableStateOf<PaymentRecord?>(null) }
 
     LaunchedEffect(actionState.message, actionState.error) {
@@ -126,6 +132,7 @@ fun AdminPanelScreen(
     }
 
     val applications = (appsState as? UiState.Success)?.data.orEmpty()
+    val claims = (claimsState as? UiState.Success)?.data.orEmpty()
     val payments = (paymentsState as? UiState.Success)?.data.orEmpty()
     val customers = (customersState as? UiState.Success)?.data.orEmpty()
 
@@ -162,6 +169,21 @@ fun AdminPanelScreen(
                 selectedPayment = null
             },
             onDismiss = { selectedPayment = null }
+        )
+    }
+
+    selectedClaim?.let { clm ->
+        val freshClaim = claims.firstOrNull { it.id == clm.id } ?: clm
+        AdminClaimReviewDialog(
+            claim = freshClaim,
+            docCache = docCache,
+            busy = actionState.busy,
+            onLoadDoc = viewModel::loadDocument,
+            onUpdateClaim = { status, approvedAmt, remarks ->
+                viewModel.updateClaim(freshClaim, status, approvedAmt, remarks)
+                selectedClaim = null
+            },
+            onDismiss = { selectedClaim = null }
         )
     }
 
@@ -262,12 +284,16 @@ fun AdminPanelScreen(
                             )
                         }
                         val pendingPay = payments.count { it.parsedStatus == PaymentStatus.PENDING_VERIFICATION }
+                        val openClaims = claims.count {
+                            it.parsedStatus in setOf(ClaimStatus.SUBMITTED, ClaimStatus.UNDER_REVIEW, ClaimStatus.SURVEY_SCHEDULED)
+                        }
                         val issuedCount = applications.count { it.parsedStatus == ApplicationStatus.POLICY_ISSUED }
                         val revenue = payments.filter { it.parsedStatus == PaymentStatus.VERIFIED }.sumOf { it.amount }.toLong()
 
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             AdminKpiTile("Applications", applications.size.toString(), RaagDarkRed, Modifier.weight(1f))
                             AdminKpiTile("Pending Review", pendingReview.toString(), Color(0xFFB4690E), Modifier.weight(1f))
+                            AdminKpiTile("Open Claims", openClaims.toString(), RaagCrimson, Modifier.weight(1f))
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             AdminKpiTile("Pending Pay", pendingPay.toString(), RaagCrimson, Modifier.weight(1f))
@@ -342,6 +368,58 @@ fun AdminPanelScreen(
                         }
                     }
 
+                    AdminTab.CLAIMS -> {
+                        Text("EV Accident / Damage Claims (${claims.size})", style = MaterialTheme.typography.titleMedium, color = RaagDarkRed)
+                        if (claimsState is UiState.Loading) {
+                            CircularProgressIndicator(color = RaagCrimson)
+                        } else if (claims.isEmpty()) {
+                            Text("No EV insurance claims filed yet.", style = MaterialTheme.typography.bodySmall, color = RaagMuted)
+                        } else {
+                            claims.forEach { clm ->
+                                Card(
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = CardDefaults.cardColors(containerColor = RaagWhite),
+                                    border = BorderStroke(1.dp, RaagBorder),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text("${clm.claimCode} · ${clm.customerName}", style = MaterialTheme.typography.titleSmall, color = RaagInk)
+                                                Text("${clm.parsedIncidentType.labelEn} · ${clm.incidentDate} · ${clm.customerMobile}", style = MaterialTheme.typography.bodySmall, color = RaagMuted)
+                                            }
+                                            ClaimStatusBadge(clm.parsedStatus)
+                                        }
+                                        Text(
+                                            text = "Location: ${clm.incidentLocation} | Loss: ₹${clm.estimatedLoss.toLong()} | ${clm.photoDocIds.size} photos",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = RaagMuted
+                                        )
+                                        if (clm.approvedAmount > 0.0) {
+                                            Text(
+                                                text = "Approved Amount: ₹${clm.approvedAmount.toLong()}",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = StatusSuccessInk,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Button(
+                                            onClick = { selectedClaim = clm },
+                                            colors = ButtonDefaults.buttonColors(containerColor = RaagCrimson),
+                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                        ) {
+                                            Text("View Damage Photos & Approve / Reject")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     AdminTab.PAYMENTS -> {
                         Text("Payment Proofs (${payments.size})", style = MaterialTheme.typography.titleMedium, color = RaagDarkRed)
                         if (paymentsState is UiState.Loading) {
@@ -389,10 +467,13 @@ fun AdminPanelScreen(
                     AdminTab.SETTINGS -> {
                         AdminSettingsAndStaffTab(
                             settings = settings,
+                            customQrDoc = customQrDoc,
                             adminRole = viewModel.adminRole,
                             staff = staff,
                             logs = logs,
                             busy = actionState.busy,
+                            onUploadCustomQr = { uri -> viewModel.uploadCustomQrImage(context, uri) },
+                            onClearCustomQr = viewModel::clearCustomQrImage,
                             onSaveSettings = viewModel::saveAppSettings,
                             onAssignAdmin = viewModel::assignAdminRole,
                             onRemoveAdmin = viewModel::removeAdminRole

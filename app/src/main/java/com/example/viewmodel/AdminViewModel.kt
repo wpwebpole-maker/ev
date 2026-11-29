@@ -11,8 +11,10 @@ import com.example.data.AdminRole
 import com.example.data.AppSettings
 import com.example.data.ApplicationDocument
 import com.example.data.ApplicationStatus
+import com.example.data.ClaimStatus
 import com.example.data.DocumentType
 import com.example.data.InsuranceApplication
+import com.example.data.InsuranceClaim
 import com.example.data.PaymentRecord
 import com.example.data.PolicyRecord
 import com.example.data.RaagRepository
@@ -100,11 +102,41 @@ class AdminViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AppSettings())
 
+    val claims: StateFlow<UiState<List<InsuranceClaim>>> = repository.observeAllClaims(adminUid)
+        .map<List<InsuranceClaim>, UiState<List<InsuranceClaim>>> { UiState.Success(it) }
+        .catch { err ->
+            val root = unwrapFirestoreError(err)
+            Log.w(TAG, "Admin claims observer error", root)
+            emit(UiState.Error(root.message ?: "Failed to load claims"))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    private val _customQrDoc = MutableStateFlow<ApplicationDocument?>(null)
+    val customQrDoc: StateFlow<ApplicationDocument?> = _customQrDoc.asStateFlow()
+
     private val _actionState = MutableStateFlow(AdminActionState())
     val actionState: StateFlow<AdminActionState> = _actionState.asStateFlow()
 
     private val _docCache = MutableStateFlow<Map<String, ApplicationDocument>>(emptyMap())
     val docCache: StateFlow<Map<String, ApplicationDocument>> = _docCache.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            var lastLoadedId = ""
+            appSettings.collect { settings ->
+                val docId = settings.customQrDocId.trim()
+                if (docId.isBlank()) {
+                    lastLoadedId = ""
+                    _customQrDoc.value = null
+                } else if (docId != lastLoadedId) {
+                    lastLoadedId = docId
+                    repository.getDocumentById(docId).onSuccess { doc ->
+                        _customQrDoc.value = doc
+                    }
+                }
+            }
+        }
+    }
 
     fun clearMessage() {
         _actionState.value = _actionState.value.copy(message = null, error = null)
@@ -249,6 +281,76 @@ class AdminViewModel(
                 }
                 .onFailure { err ->
                     _actionState.value = AdminActionState(error = err.message ?: "Settings update failed")
+                }
+        }
+    }
+
+    fun updateClaim(claim: InsuranceClaim, status: ClaimStatus, approvedAmount: Double, remarks: String) {
+        viewModelScope.launch {
+            _actionState.value = AdminActionState(busy = true)
+            repository.updateClaimAdmin(claim, status, approvedAmount, remarks)
+                .onSuccess {
+                    _actionState.value = AdminActionState(message = "Claim ${claim.claimCode} updated to ${status.labelEn}")
+                }
+                .onFailure { err ->
+                    _actionState.value = AdminActionState(error = err.message ?: "Claim update failed")
+                }
+        }
+    }
+
+    fun uploadCustomQrImage(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            if (adminRole != AdminRole.SUPER_ADMIN) {
+                _actionState.value = AdminActionState(error = "Only Super Admin (Owner) can change the UPI QR image.")
+                return@launch
+            }
+            _actionState.value = AdminActionState(busy = true)
+            val compressed = withContext(Dispatchers.IO) {
+                ImageCompressionUtil.compressImageFromUri(context, uri, "owner_custom_qr")
+            }
+            if (compressed.isFailure) {
+                _actionState.value = AdminActionState(error = compressed.exceptionOrNull()?.message ?: "Unable to read QR image")
+                return@launch
+            }
+            val encoded = compressed.getOrThrow()
+            val uploadRes = repository.uploadDocument(
+                targetCustomerUid = adminUid,
+                applicationId = "appConfig",
+                docType = DocumentType.CUSTOM_QR,
+                fileName = encoded.fileName,
+                mimeType = encoded.mimeType,
+                sizeBytes = encoded.sizeBytes,
+                base64Payload = encoded.base64Payload
+            )
+            if (uploadRes.isFailure) {
+                _actionState.value = AdminActionState(error = uploadRes.exceptionOrNull()?.message ?: "QR upload failed")
+                return@launch
+            }
+            val newDocId = uploadRes.getOrThrow()
+            repository.saveAppSettingsAdmin(appSettings.value.copy(customQrDocId = newDocId))
+                .onSuccess {
+                    _actionState.value = AdminActionState(message = "नया QR कोड लाइव अपडेट हो गया! अब सभी ग्राहकों को यही QR दिखेगा।")
+                }
+                .onFailure { err ->
+                    _actionState.value = AdminActionState(error = err.message ?: "Failed to publish custom QR")
+                }
+        }
+    }
+
+    fun clearCustomQrImage() {
+        viewModelScope.launch {
+            if (adminRole != AdminRole.SUPER_ADMIN) {
+                _actionState.value = AdminActionState(error = "Only Super Admin (Owner) can reset the UPI QR.")
+                return@launch
+            }
+            _actionState.value = AdminActionState(busy = true)
+            repository.saveAppSettingsAdmin(appSettings.value.copy(customQrDocId = ""))
+                .onSuccess {
+                    _customQrDoc.value = null
+                    _actionState.value = AdminActionState(message = "Auto-generated UPI QR restored!")
+                }
+                .onFailure { err ->
+                    _actionState.value = AdminActionState(error = err.message ?: "Failed to reset QR")
                 }
         }
     }

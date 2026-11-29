@@ -124,6 +124,16 @@ class RaagRepository(
             }
             .logFirestoreErrors(OperationType.LIST, "notifications", uid)
 
+    fun observeCustomerClaims(uid: String): Flow<List<InsuranceClaim>> =
+        db.collection("claims")
+            .whereEqualTo("customerUid", uid)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(InsuranceClaim::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .logFirestoreErrors(OperationType.LIST, "claims", uid)
+
     // --- ADMIN OBSERVERS (CALLED ONLY WHEN VERIFIED ADMIN) ---
 
     fun observeAllCustomers(adminUid: String): Flow<List<UserProfile>> =
@@ -179,6 +189,15 @@ class RaagRepository(
                     .sortedByDescending { it.createdAt?.seconds ?: 0L }
             }
             .logFirestoreErrors(OperationType.LIST, "adminLogs", adminUid)
+
+    fun observeAllClaims(adminUid: String): Flow<List<InsuranceClaim>> =
+        db.collection("claims")
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(InsuranceClaim::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .sortedByDescending { it.createdAt?.seconds ?: 0L }
+            }
+            .logFirestoreErrors(OperationType.LIST, "claims", adminUid)
 
     // --- CUSTOMER MUTATIONS ---
 
@@ -489,6 +508,73 @@ class RaagRepository(
         }
     }
 
+    suspend fun submitClaim(
+        customerName: String,
+        customerMobile: String,
+        applicationId: String,
+        applicationCode: String,
+        policyNumber: String,
+        vehicleRegistration: String,
+        incidentType: ClaimIncidentType,
+        incidentDate: String,
+        incidentLocation: String,
+        damageDescription: String,
+        estimatedLoss: Double,
+        photoDocIds: List<String>
+    ): Result<Pair<String, String>> {
+        var path = "claims"
+        return try {
+            val uid = requireUserId()
+            require(customerName.trim().isNotEmpty()) { "Customer name is required" }
+            require(customerMobile.trim().length >= 7) { "Valid mobile number is required" }
+            require(incidentDate.trim().length >= 4) { "Incident date is required" }
+            require(incidentLocation.trim().length >= 2) { "Incident location is required" }
+            require(damageDescription.trim().length >= 4) { "Damage description is required" }
+
+            val claimId = "clm_${UUID.randomUUID().toString().replace("-", "").take(14)}"
+            val claimCode = "CLM-${(100000..999999).random()}"
+            path = "claims/$claimId"
+
+            val payload = mapOf(
+                "claimCode" to claimCode,
+                "customerUid" to uid,
+                "customerName" to customerName.trim().take(120),
+                "customerMobile" to customerMobile.trim().take(20),
+                "applicationId" to applicationId.trim().take(128),
+                "applicationCode" to applicationCode.trim().take(40),
+                "policyNumber" to policyNumber.trim().take(80),
+                "vehicleRegistration" to vehicleRegistration.trim().take(60),
+                "incidentType" to incidentType.name,
+                "incidentDate" to incidentDate.trim().take(40),
+                "incidentLocation" to incidentLocation.trim().take(200),
+                "damageDescription" to damageDescription.trim().take(800),
+                "estimatedLoss" to estimatedLoss.coerceIn(0.0, 5000000.0),
+                "photoDocIds" to photoDocIds.take(6),
+                "claimStatus" to ClaimStatus.SUBMITTED.name,
+                "approvedAmount" to 0.0,
+                "adminRemarks" to "",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            db.collection("claims").document(claimId).set(payload).await()
+
+            createNotification(
+                recipientUid = uid,
+                title = "Claim Submitted ($claimCode)",
+                message = "Your EV ${incidentType.labelEn} claim has been submitted and is awaiting RAAG AUTOMOBILES admin review.",
+                type = "CLAIM_SUBMITTED",
+                relatedId = claimId
+            )
+
+            Result.success(claimId to claimCode)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, path)
+            Result.failure(e)
+        }
+    }
+
     // --- ADMIN MUTATIONS ---
 
     suspend fun updateApplicationAdmin(
@@ -662,6 +748,7 @@ class RaagRepository(
                 "upiRecipientName" to settings.upiRecipientName.trim().take(100),
                 "defaultAmount" to settings.defaultAmount,
                 "paymentInstructions" to settings.paymentInstructions.trim().take(600),
+                "customQrDocId" to settings.customQrDocId.trim().take(128),
                 "privacyPolicyUrl" to settings.privacyPolicyUrl.trim().take(300),
                 "termsUrl" to settings.termsUrl.trim().take(300),
                 "updatedBy" to adminEmail.take(180),
@@ -672,13 +759,57 @@ class RaagRepository(
                 adminUid = adminUid,
                 action = "SETTINGS_UPDATED",
                 recordId = "appConfig",
-                details = "UPI=${settings.upiId}, Amount=₹${settings.defaultAmount.toLong()}"
+                details = "UPI=${settings.upiId}, Amount=₹${settings.defaultAmount.toLong()}, CustomQR=${settings.customQrDocId.isNotBlank()}"
             )
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateClaimAdmin(
+        claim: InsuranceClaim,
+        newStatus: ClaimStatus,
+        approvedAmount: Double,
+        adminRemarks: String
+    ): Result<Unit> {
+        val path = "claims/${claim.id}"
+        return try {
+            val adminUid = requireUserId()
+            val safeApproved = approvedAmount.coerceIn(0.0, 5000000.0)
+            db.collection("claims").document(claim.id).update(
+                mapOf(
+                    "claimStatus" to newStatus.name,
+                    "approvedAmount" to safeApproved,
+                    "adminRemarks" to adminRemarks.trim().take(600),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+
+            logAdminAction(
+                adminUid = adminUid,
+                action = "CLAIM_STATUS_${newStatus.name}",
+                recordId = claim.id,
+                details = "${claim.claimCode}: ${newStatus.labelEn}, Approved=₹${safeApproved.toLong()}. ${adminRemarks.trim()}"
+            )
+            createNotification(
+                recipientUid = claim.customerUid,
+                title = "Claim ${newStatus.labelEn} (${claim.claimCode})",
+                message = buildString {
+                    if (safeApproved > 0) append("Approved Amount: ₹${safeApproved.toLong()}. ")
+                    append(adminRemarks.trim().ifBlank { "Your EV claim status updated to ${newStatus.labelEn}." })
+                },
+                type = "CLAIM_${newStatus.name}",
+                relatedId = claim.id
+            )
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
         }
     }

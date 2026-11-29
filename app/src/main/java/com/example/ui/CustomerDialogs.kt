@@ -29,11 +29,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Print
+import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -53,8 +56,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +75,7 @@ import com.example.data.AppSettings
 import com.example.data.ApplicationDocument
 import com.example.data.DocumentType
 import com.example.data.InsuranceApplication
+import com.example.data.PaymentStatus
 import com.example.data.UserProfile
 import com.example.ui.theme.RaagBackground
 import com.example.ui.theme.RaagBorder
@@ -81,6 +88,7 @@ import com.example.ui.theme.RaagMuted
 import com.example.ui.theme.RaagWhite
 import com.example.ui.theme.StatusSuccessBg
 import com.example.ui.theme.StatusSuccessInk
+import com.example.util.EncodedUploadFile
 import com.example.util.ImageCompressionUtil
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -110,14 +118,22 @@ fun SubScreenHeader(title: String, onBack: () -> Unit) {
 @Composable
 fun ApplicationDetailScreen(
     application: InsuranceApplication,
+    settings: AppSettings,
     docCache: Map<String, ApplicationDocument>,
+    selectedPaymentScreenshot: EncodedUploadFile?,
+    busy: Boolean,
     onLoadDoc: (String) -> Unit,
+    onPickPaymentGallery: () -> Unit,
+    onCapturePaymentCamera: () -> Unit,
+    onClearPaymentScreenshot: () -> Unit,
+    onSubmitPayment: (String) -> Unit,
     onPrintPdf: () -> Unit,
     onSharePdf: () -> Unit,
     onEditApplication: () -> Unit,
     onBack: () -> Unit
 ) {
     BackHandler(onBack = onBack)
+    var detailUtr by remember(application.id) { mutableStateOf("") }
 
     LaunchedEffect(application.documentIds) {
         application.documentIds.values.forEach { docId -> onLoadDoc(docId) }
@@ -214,8 +230,12 @@ fun ApplicationDetailScreen(
                         application.documentIds.forEach { (typeKey, docId) ->
                             val doc = docCache[docId]
                             val label = DocumentType.fromRaw(typeKey).labelEn
-                            val bmp = remember(doc?.payloadBase64) {
-                                doc?.payloadBase64?.let { ImageCompressionUtil.decodeBase64ToBitmap(it) }
+                            val bmp by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = doc?.payloadBase64) {
+                                value = doc?.payloadBase64?.let { raw ->
+                                    withContext(Dispatchers.Default) {
+                                        ImageCompressionUtil.decodeBase64ToBitmap(raw)
+                                    }
+                                }
                             }
                             Column(
                                 modifier = Modifier
@@ -226,9 +246,10 @@ fun ApplicationDetailScreen(
                             ) {
                                 Text(label, style = MaterialTheme.typography.labelLarge, color = RaagDarkRed)
                                 Spacer(modifier = Modifier.height(6.dp))
-                                if (bmp != null) {
+                                val decodedBmp = bmp
+                                if (decodedBmp != null) {
                                     Image(
-                                        bitmap = bmp.asImageBitmap(),
+                                        bitmap = decodedBmp.asImageBitmap(),
                                         contentDescription = label,
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier
@@ -237,6 +258,109 @@ fun ApplicationDetailScreen(
                                     )
                                 } else {
                                     Text("Loading photo from cloud...", style = MaterialTheme.typography.bodySmall, color = RaagMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Inline Payment Screenshot Upload Card (whenever payment not yet verified)
+            if (application.parsedPaymentStatus != PaymentStatus.VERIFIED) {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = RaagWhite),
+                    border = BorderStroke(1.5.dp, RaagGold),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Filled.ReceiptLong, contentDescription = null, tint = RaagCrimson)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "पेमेंट स्क्रीनशॉट अपलोड करें (Upload Payment Proof)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = RaagDarkRed,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = "UPI: ${settings.upiId} पर ₹${settings.defaultAmount.toLong()} भुगतान करके स्क्रीनशॉट यहाँ अपलोड करें।",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = RaagMuted
+                        )
+                        OutlinedTextField(
+                            value = detailUtr,
+                            onValueChange = { detailUtr = it.take(60) },
+                            label = { Text("UTR / Transaction Ref No. (वैकल्पिक)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = onPickPaymentGallery,
+                                border = BorderStroke(1.dp, RaagCrimson),
+                                shape = RoundedCornerShape(9.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.Filled.PhotoLibrary, contentDescription = null, tint = RaagCrimson, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("गैलरी", color = RaagCrimson)
+                            }
+                            OutlinedButton(
+                                onClick = onCapturePaymentCamera,
+                                border = BorderStroke(1.dp, RaagDarkRed),
+                                shape = RoundedCornerShape(9.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Icon(Icons.Filled.CameraAlt, contentDescription = null, tint = RaagDarkRed, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("कैमरा", color = RaagDarkRed)
+                            }
+                        }
+                        if (selectedPaymentScreenshot?.previewBitmap != null) {
+                            Image(
+                                bitmap = selectedPaymentScreenshot.previewBitmap.asImageBitmap(),
+                                contentDescription = "Selected payment proof",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(150.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(1.dp, RaagGold, RoundedCornerShape(8.dp))
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    onSubmitPayment(detailUtr)
+                                    detailUtr = ""
+                                },
+                                enabled = !busy && selectedPaymentScreenshot != null,
+                                colors = ButtonDefaults.buttonColors(containerColor = RaagCrimson, contentColor = RaagWhite),
+                                shape = RoundedCornerShape(9.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                            ) {
+                                Text("पेमेंट स्क्रीनशॉट सबमिट करें")
+                            }
+                            if (selectedPaymentScreenshot != null) {
+                                OutlinedButton(
+                                    onClick = onClearPaymentScreenshot,
+                                    modifier = Modifier.height(48.dp)
+                                ) {
+                                    Text("साफ", color = RaagMuted)
                                 }
                             }
                         }

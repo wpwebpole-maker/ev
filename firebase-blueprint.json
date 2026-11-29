@@ -79,7 +79,7 @@
         "applicationId": { "type": "string" },
         "docType": {
           "type": "string",
-          "enum": ["AADHAAR_FRONT", "AADHAAR_BACK", "SCOOTY_FRONT", "SCOOTY_BACK", "SCOOTY_LEFT", "SCOOTY_RIGHT", "BATTERY_PHOTO", "PAYMENT_SCREENSHOT", "POLICY_PDF"]
+          "enum": ["AADHAAR_FRONT", "AADHAAR_BACK", "SCOOTY_FRONT", "SCOOTY_BACK", "SCOOTY_LEFT", "SCOOTY_RIGHT", "BATTERY_PHOTO", "PAYMENT_SCREENSHOT", "POLICY_PDF", "CLAIM_PHOTO", "CUSTOM_QR"]
         },
         "fileName": { "type": "string" },
         "mimeType": { "type": "string" },
@@ -156,12 +156,40 @@
         "upiRecipientName": { "type": "string" },
         "defaultAmount": { "type": "number" },
         "paymentInstructions": { "type": "string" },
+        "customQrDocId": { "type": "string" },
         "privacyPolicyUrl": { "type": "string" },
         "termsUrl": { "type": "string" },
         "updatedBy": { "type": "string" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["businessName", "contactPhone", "upiId", "upiRecipientName", "defaultAmount", "updatedBy", "updatedAt"]
+    },
+    "InsuranceClaim": {
+      "title": "InsuranceClaim",
+      "description": "EV accident or damage insurance claim submitted by customer and approved/settled by Admin.",
+      "type": "object",
+      "properties": {
+        "claimCode": { "type": "string" },
+        "customerUid": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerMobile": { "type": "string" },
+        "applicationId": { "type": "string" },
+        "applicationCode": { "type": "string" },
+        "policyNumber": { "type": "string" },
+        "vehicleRegistration": { "type": "string" },
+        "incidentType": { "type": "string", "enum": ["ACCIDENT", "FIRE", "THEFT", "BATTERY_DAMAGE", "OTHER"] },
+        "incidentDate": { "type": "string" },
+        "incidentLocation": { "type": "string" },
+        "damageDescription": { "type": "string" },
+        "estimatedLoss": { "type": "number" },
+        "photoDocIds": { "type": "array", "items": { "type": "string" } },
+        "claimStatus": { "type": "string", "enum": ["SUBMITTED", "UNDER_REVIEW", "SURVEY_SCHEDULED", "APPROVED", "SETTLED", "REJECTED"] },
+        "approvedAmount": { "type": "number" },
+        "adminRemarks": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["claimCode", "customerUid", "customerName", "customerMobile", "incidentType", "incidentDate", "incidentLocation", "damageDescription", "estimatedLoss", "claimStatus", "approvedAmount", "createdAt", "updatedAt"]
     },
     "AdminAuditLog": {
       "title": "AdminAuditLog",
@@ -214,6 +242,10 @@
     "/adminLogs/{logId}": {
       "schema": { "$ref": "#/entities/AdminAuditLog" },
       "description": "Append-only admin audit log entries."
+    },
+    "/claims/{claimId}": {
+      "schema": { "$ref": "#/entities/InsuranceClaim" },
+      "description": "Customer EV accident/damage insurance claims reviewed and approved by Admin."
     }
   }
 }

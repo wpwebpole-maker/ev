@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.ReceiptLong
+import androidx.compose.material.icons.filled.ReportProblem
 import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material3.Button
@@ -113,6 +114,7 @@ import kotlinx.coroutines.launch
 private enum class CustomerTab(val title: String) {
     HOME("⌂  Home"),
     FORM("▣  Customer Form"),
+    CLAIM("⚠  Claim"),
     PDF("▤  PDF Tools"),
     ID_PHOTO("▣  ID Photo")
 }
@@ -146,12 +148,15 @@ fun CustomerPortalScreen(
 
     val profileState by viewModel.userProfile.collectAsStateWithLifecycle()
     val settings by viewModel.appSettings.collectAsStateWithLifecycle()
+    val customQrDoc by viewModel.customQrDoc.collectAsStateWithLifecycle()
     val appsState by viewModel.applications.collectAsStateWithLifecycle()
     val paymentsState by viewModel.payments.collectAsStateWithLifecycle()
     val policiesState by viewModel.policies.collectAsStateWithLifecycle()
+    val claimsState by viewModel.claims.collectAsStateWithLifecycle()
     val notifications by viewModel.notifications.collectAsStateWithLifecycle()
     val unreadCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val formState by viewModel.formState.collectAsStateWithLifecycle()
+    val claimFormState by viewModel.claimFormState.collectAsStateWithLifecycle()
     val actionState by viewModel.actionState.collectAsStateWithLifecycle()
     val paymentScreenshot by viewModel.paymentScreenshot.collectAsStateWithLifecycle()
     val docCache by viewModel.loadedDocCache.collectAsStateWithLifecycle()
@@ -165,18 +170,24 @@ fun CustomerPortalScreen(
 
     // Camera / Gallery picker tracking
     var pendingPhotoTarget by remember { mutableStateOf<DocumentType?>(null) }
+    var pendingForFormPayment by remember { mutableStateOf(false) }
     var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
+
+    fun routePickedPhoto(uri: Uri) {
+        val target = pendingPhotoTarget ?: return
+        when {
+            pendingForFormPayment -> viewModel.attachFormPaymentScreenshot(context, uri)
+            target == DocumentType.PAYMENT_SCREENSHOT -> viewModel.attachPaymentScreenshot(context, uri)
+            target == DocumentType.CLAIM_PHOTO -> viewModel.attachClaimPhoto(context, uri)
+            else -> viewModel.attachFormPhoto(context, target, uri)
+        }
+    }
 
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
-        val target = pendingPhotoTarget
-        if (uri != null && target != null) {
-            if (target == DocumentType.PAYMENT_SCREENSHOT) {
-                viewModel.attachPaymentScreenshot(context, uri)
-            } else {
-                viewModel.attachFormPhoto(context, target, uri)
-            }
+        if (uri != null) {
+            routePickedPhoto(uri)
         }
     }
 
@@ -184,13 +195,8 @@ fun CustomerPortalScreen(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
         val uri = pendingCaptureUri
-        val target = pendingPhotoTarget
-        if (success && uri != null && target != null) {
-            if (target == DocumentType.PAYMENT_SCREENSHOT) {
-                viewModel.attachPaymentScreenshot(context, uri)
-            } else {
-                viewModel.attachFormPhoto(context, target, uri)
-            }
+        if (success && uri != null) {
+            routePickedPhoto(uri)
         }
     }
 
@@ -209,13 +215,15 @@ fun CustomerPortalScreen(
         }
     }
 
-    fun launchGallery(docType: DocumentType) {
+    fun launchGallery(docType: DocumentType, forFormPayment: Boolean = false) {
         pendingPhotoTarget = docType
+        pendingForFormPayment = forFormPayment
         galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
 
-    fun launchCamera(docType: DocumentType) {
+    fun launchCamera(docType: DocumentType, forFormPayment: Boolean = false) {
         pendingPhotoTarget = docType
+        pendingForFormPayment = forFormPayment
         val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         if (granted) {
             val uri = ImageCompressionUtil.createCameraCaptureUri(context, docType.name.lowercase())
@@ -249,8 +257,15 @@ fun CustomerPortalScreen(
             if (app != null) {
                 ApplicationDetailScreen(
                     application = app,
+                    settings = settings,
                     docCache = docCache,
+                    selectedPaymentScreenshot = paymentScreenshot,
+                    busy = actionState.busy,
                     onLoadDoc = viewModel::loadDocument,
+                    onPickPaymentGallery = { launchGallery(DocumentType.PAYMENT_SCREENSHOT) },
+                    onCapturePaymentCamera = { launchCamera(DocumentType.PAYMENT_SCREENSHOT) },
+                    onClearPaymentScreenshot = viewModel::clearPaymentScreenshot,
+                    onSubmitPayment = { utr -> viewModel.submitPaymentProof(app, utr) },
                     onPrintPdf = { viewModel.generateAndExportPdf(context, app, printDirectly = true) },
                     onSharePdf = { viewModel.generateAndExportPdf(context, app, printDirectly = false) },
                     onEditApplication = {
@@ -372,6 +387,15 @@ fun CustomerPortalScreen(
                     icon = { Icon(Icons.Filled.Description, contentDescription = null, tint = RaagCrimson) },
                     onClick = {
                         currentTab = CustomerTab.FORM
+                        scope.launch { drawerState.close() }
+                    }
+                )
+                NavigationDrawerItem(
+                    label = { Text("EV Accident Claim") },
+                    selected = currentTab == CustomerTab.CLAIM,
+                    icon = { Icon(Icons.Filled.ReportProblem, contentDescription = null, tint = RaagCrimson) },
+                    onClick = {
+                        currentTab = CustomerTab.CLAIM
                         scope.launch { drawerState.close() }
                     }
                 )
@@ -586,8 +610,8 @@ fun CustomerPortalScreen(
                 ) {
                     when (currentTab) {
                         CustomerTab.HOME -> {
-                            // 1. Exact HTML Section 1: Scan Auto Scanner 4500
-                            AutoScannerPaymentCard(settings = settings)
+                            // 1. Exact HTML Section 1: Scan Auto Scanner 4500 (supports Owner Custom QR)
+                            AutoScannerPaymentCard(settings = settings, customQrDoc = customQrDoc)
 
                             // 2. Exact HTML Section 2: Scanner Payment Proof Save
                             PaymentProofCard(
@@ -646,18 +670,39 @@ fun CustomerPortalScreen(
                         CustomerTab.FORM -> {
                             CustomerFormSection(
                                 formState = formState,
+                                settings = settings,
+                                customQrDoc = customQrDoc,
                                 busy = actionState.busy,
                                 focusPhotosOnly = false,
                                 onUpdateForm = viewModel::updateForm,
-                                onPickPhotoGallery = ::launchGallery,
-                                onCapturePhotoCamera = ::launchCamera,
+                                onPickPhotoGallery = { docType -> launchGallery(docType) },
+                                onCapturePhotoCamera = { docType -> launchCamera(docType) },
                                 onRemovePhoto = viewModel::removeFormPhoto,
+                                onPickFormPaymentGallery = { launchGallery(DocumentType.PAYMENT_SCREENSHOT, forFormPayment = true) },
+                                onCaptureFormPaymentCamera = { launchCamera(DocumentType.PAYMENT_SCREENSHOT, forFormPayment = true) },
+                                onClearFormPaymentScreenshot = viewModel::clearFormPaymentScreenshot,
                                 onSubmitApplication = { asDraft ->
                                     viewModel.submitApplication(asDraft) { _, _ ->
                                         currentTab = CustomerTab.HOME
                                     }
                                 },
                                 onResetForm = viewModel::resetForm
+                            )
+                        }
+
+                        CustomerTab.CLAIM -> {
+                            CustomerClaimSection(
+                                claimForm = claimFormState,
+                                applications = applications,
+                                claimsState = claimsState,
+                                busy = actionState.busy,
+                                onSelectApplication = viewModel::selectApplicationForClaim,
+                                onUpdateClaimForm = viewModel::updateClaimForm,
+                                onPickClaimPhotoGallery = { launchGallery(DocumentType.CLAIM_PHOTO) },
+                                onCaptureClaimPhotoCamera = { launchCamera(DocumentType.CLAIM_PHOTO) },
+                                onRemoveClaimPhoto = viewModel::removeClaimPhoto,
+                                onSubmitClaim = { viewModel.submitClaim() },
+                                onResetClaimForm = viewModel::resetClaimForm
                             )
                         }
 
@@ -681,12 +726,17 @@ fun CustomerPortalScreen(
                         CustomerTab.ID_PHOTO -> {
                             CustomerFormSection(
                                 formState = formState,
+                                settings = settings,
+                                customQrDoc = customQrDoc,
                                 busy = actionState.busy,
                                 focusPhotosOnly = true,
                                 onUpdateForm = viewModel::updateForm,
-                                onPickPhotoGallery = ::launchGallery,
-                                onCapturePhotoCamera = ::launchCamera,
+                                onPickPhotoGallery = { docType -> launchGallery(docType) },
+                                onCapturePhotoCamera = { docType -> launchCamera(docType) },
                                 onRemovePhoto = viewModel::removeFormPhoto,
+                                onPickFormPaymentGallery = { launchGallery(DocumentType.PAYMENT_SCREENSHOT, forFormPayment = true) },
+                                onCaptureFormPaymentCamera = { launchCamera(DocumentType.PAYMENT_SCREENSHOT, forFormPayment = true) },
+                                onClearFormPaymentScreenshot = viewModel::clearFormPaymentScreenshot,
                                 onSubmitApplication = { asDraft ->
                                     viewModel.submitApplication(asDraft) { _, _ ->
                                         currentTab = CustomerTab.HOME

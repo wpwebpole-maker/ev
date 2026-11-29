@@ -461,3 +461,116 @@ test("Additional bootstrapped Super Admins (wpwebpole@gmail.com & vk725846@gmail
   await assertFails(unverifiedVkDb.collection("applications").get());
 });
 
+test("EV Claims & Super Admin Custom QR: isolation, no self-approval, and public signed-in QR read", async () => {
+  const dbA = customerAContext().firestore();
+  const dbB = customerBContext().firestore();
+  const dbAdmin = adminContext().firestore();
+  const created = pastTime(10000);
+
+  // Customer A uploads claim damage photo
+  await assertSucceeds(
+    dbA.collection("applicationDocs").doc("doc_claim_1").set({
+      customerUid: CUSTOMER_A,
+      applicationId: "claim_001",
+      docType: "CLAIM_PHOTO",
+      fileName: "damage_front.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 35000,
+      payloadBase64: "data_base64_damage_photo_1234567890",
+      createdAt: created,
+    })
+  );
+
+  // Customer A cannot upload CUSTOM_QR
+  await assertFails(
+    dbA.collection("applicationDocs").doc("doc_fake_qr").set({
+      customerUid: CUSTOMER_A,
+      applicationId: "appConfig",
+      docType: "CUSTOM_QR",
+      fileName: "evil_qr.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 25000,
+      payloadBase64: "data_base64_evil_qr_1234567890",
+      createdAt: created,
+    })
+  );
+
+  // Super Admin uploads CUSTOM_QR and updates appConfig.customQrDocId
+  await assertSucceeds(
+    dbAdmin.collection("applicationDocs").doc("doc_owner_qr").set({
+      customerUid: ADMIN_UID,
+      applicationId: "appConfig",
+      docType: "CUSTOM_QR",
+      fileName: "raag_qr.jpg",
+      mimeType: "image/jpeg",
+      sizeBytes: 28000,
+      payloadBase64: "data_base64_owner_qr_1234567890",
+      createdAt: created,
+    })
+  );
+  await assertSucceeds(
+    dbAdmin.collection("settings").doc("appConfig").set({
+      businessName: "RAAG AUTOMOBILES – EV INSURANCE",
+      contactPhone: "9507402469",
+      upiId: "9507402469-3@ibl",
+      upiRecipientName: "RAAG AUTOMOBILES",
+      defaultAmount: 4500,
+      customQrDocId: "doc_owner_qr",
+      updatedBy: "suchita9867@gmail.com",
+      updatedAt: created,
+    })
+  );
+
+  // Any signed-in customer can read CUSTOM_QR, but still cannot read Customer A's private CLAIM_PHOTO
+  await assertSucceeds(dbB.collection("applicationDocs").doc("doc_owner_qr").get());
+  await assertFails(dbB.collection("applicationDocs").doc("doc_claim_1").get());
+
+  // Customer A submits a valid EV Accident Claim
+  await assertSucceeds(
+    dbA.collection("claims").doc("claim_001").set({
+      claimCode: "CLM-2026-0001",
+      customerUid: CUSTOMER_A,
+      customerName: "Ravi Kumar",
+      customerMobile: "9876543210",
+      applicationId: "app_001",
+      applicationCode: "RAAG-2026-0001",
+      policyNumber: "POL-001",
+      vehicleRegistration: "BR01EV2626",
+      incidentType: "ACCIDENT",
+      incidentDate: "2026-11-25",
+      incidentLocation: "Boring Road, Patna",
+      damageDescription: "Front headlight and bumper damaged in road accident.",
+      estimatedLoss: 8500,
+      photoDocIds: ["doc_claim_1"],
+      claimStatus: "SUBMITTED",
+      approvedAmount: 0,
+      adminRemarks: "",
+      createdAt: created,
+      updatedAt: created,
+    })
+  );
+
+  // Customer A cannot self-approve claim or read Customer B's claims; Customer B cannot read Customer A's claim
+  await assertFails(
+    dbA.collection("claims").doc("claim_001").update({
+      claimStatus: "APPROVED",
+      approvedAmount: 8500,
+      updatedAt: pastTime(500),
+    })
+  );
+  await assertFails(dbB.collection("claims").doc("claim_001").get());
+  await assertSucceeds(dbA.collection("claims").where("customerUid", "==", CUSTOMER_A).get());
+
+  // Admin reviews and approves claim
+  await assertSucceeds(dbAdmin.collection("claims").get());
+  await assertSucceeds(
+    dbAdmin.collection("claims").doc("claim_001").update({
+      claimStatus: "APPROVED",
+      approvedAmount: 7500,
+      adminRemarks: "Survey completed and approved for ₹7,500 settlement.",
+      updatedAt: pastTime(500),
+    })
+  );
+});
+
+

@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -18,7 +19,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.auth.authStateFlow
 import com.example.auth.performSignOut
 import com.example.data.AdminRole
 import com.example.data.RaagRepository
@@ -47,7 +47,15 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun RaagAppRoot() {
     val auth = Firebase.auth
-    val currentUser by auth.authStateFlow().collectAsStateWithLifecycle(initialValue = auth.currentUser)
+    var currentUser by remember { mutableStateOf(auth.currentUser) }
+    DisposableEffect(auth) {
+        val listener = com.google.firebase.auth.FirebaseAuth.AuthStateListener { firebaseAuth ->
+            currentUser = firebaseAuth.currentUser
+        }
+        auth.addAuthStateListener(listener)
+        onDispose { auth.removeAuthStateListener(listener) }
+    }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
@@ -55,7 +63,7 @@ fun RaagAppRoot() {
     val user = currentUser
     if (user == null) {
         AuthScreen(
-            onAuthSuccess = { /* Reactive AuthStateListener transitions automatically */ }
+            onAuthSuccess = { currentUser = auth.currentUser }
         )
     } else {
         val uid = user.uid
@@ -66,7 +74,9 @@ fun RaagAppRoot() {
                 emailVerified = user.isEmailVerified,
                 displayName = user.displayName.orEmpty(),
                 onSignOut = {
-                    performSignOut(credentialManager, scope)
+                    performSignOut(credentialManager, scope) {
+                        currentUser = null
+                    }
                 }
             )
         }
