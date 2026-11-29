@@ -33,7 +33,6 @@ jobs:
 
       - name: Build debug APK and debug AAB
         run: |
-          chmod +x ./gradlew
           gradle --no-daemon :app:assembleDebug :app:bundleDebug
 
       - name: Build signed release APK and AAB when signing secrets are configured
