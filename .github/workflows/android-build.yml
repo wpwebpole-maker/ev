@@ -37,21 +37,20 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon :app:assembleDebug :app:bundleDebug
 
-      - name: Prepare release signing key
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+      - name: Build signed release APK and AAB when signing secrets are configured
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-
-      - name: Build signed release APK and AAB
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' }}
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew --no-daemon :app:assembleRelease :app:bundleRelease
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
+            KEYSTORE_PATH="$GITHUB_WORKSPACE/my-upload-key.jks" \
+              STORE_PASSWORD="$STORE_PASSWORD" KEY_PASSWORD="$KEY_PASSWORD" \
+              ./gradlew --no-daemon :app:assembleRelease :app:bundleRelease
+          else
+            echo "::notice::Release signing secrets are not configured; signed release APK/AAB were skipped."
+          fi
 
       - name: Upload APK and AAB
         uses: actions/upload-artifact@v4
